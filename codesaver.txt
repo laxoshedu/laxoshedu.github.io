@@ -1586,6 +1586,14 @@
 
                     <div class="sm:col-span-4 flex flex-wrap items-center justify-start sm:justify-end gap-2.5 pt-2 sm:pt-4">
                         <div class="flex items-center space-x-2 bg-white px-3 py-1.5 rounded-xl border border-slate-200">
+                            <span class="text-xs font-bold text-slate-700">Order:</span>
+                            <select id="report-sort-order" onchange="onReportSortOrderChange()" class="bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold">
+                                <option value="asc">Old → New (Top to Bottom)</option>
+                                <option value="desc">New → Old (Latest First)</option>
+                            </select>
+                        </div>
+
+                        <div class="flex items-center space-x-2 bg-white px-3 py-1.5 rounded-xl border border-slate-200">
                             <span class="text-xs font-bold text-slate-700">Extra Duties:</span>
                             <label class="switch-wrap">
                                 <input type="checkbox" id="toggle-print-extra-duties" onchange="toggleExtraDutiesPrintMode()" checked>
@@ -2125,6 +2133,8 @@
         let selectedSearchClasses = [];
         let selectedSearchCategories = [];
         let lastSearchPlainText = "";
+        let searchCopyStore = { days: {}, weeks: {} };
+        let reportSortOrder = (function () { try { return localStorage.getItem('teacher_logbook_report_order') === 'desc' ? 'desc' : 'asc'; } catch (e) { return 'asc'; } })();
 
         let reportZoomPercent = 90;
         let currentPeriods = [];
@@ -4487,6 +4497,18 @@
             generateManagementReport();
         }
 
+        function onReportSortOrderChange() {
+            const sel = document.getElementById('report-sort-order');
+            reportSortOrder = (sel && sel.value === 'desc') ? 'desc' : 'asc';
+            try { localStorage.setItem('teacher_logbook_report_order', reportSortOrder); } catch (e) {}
+            generateManagementReport();
+        }
+
+        function orderReportKeys(keys) {
+            const sorted = keys.slice().sort();
+            return reportSortOrder === 'desc' ? sorted.reverse() : sorted;
+        }
+
         function toggleHideReportTotalMode() {
             const toggle = document.getElementById('toggle-hide-report-total');
             hideReportTotalHours = Boolean(toggle && toggle.checked);
@@ -4558,6 +4580,8 @@
             if (!stage) return;
             stage.innerHTML = '';
 
+            const orderSel = document.getElementById('report-sort-order');
+            if (orderSel) orderSel.value = reportSortOrder;
             const scopeType = document.getElementById('report-scope-type').value;
             const scopeVal = document.getElementById('report-scope-value') ? document.getElementById('report-scope-value').value : '';
             const ruleHours = parseFloat(profileData.weeklyHoursRule) || 45;
@@ -4696,7 +4720,7 @@
             docContainer.appendChild(mainHeader);
 
             // Render Year -> Month -> Week -> Day bars with right-aligned hours
-            Object.keys(yearMap).sort().forEach(yearKey => {
+            orderReportKeys(Object.keys(yearMap)).forEach(yearKey => {
                 const yrObj = yearMap[yearKey];
                 let yrCore = 0, yrManualExtra = 0;
                 const yrWeeks = new Set();
@@ -4721,7 +4745,7 @@
                 `;
                 docContainer.appendChild(yearBar);
 
-                Object.keys(yrObj.months).sort().forEach(monthKey => {
+                orderReportKeys(Object.keys(yrObj.months)).forEach(monthKey => {
                     const mObj = yrObj.months[monthKey];
                     let mCore = 0, mManualExtra = 0;
                     const mWeeks = new Set();
@@ -4744,7 +4768,7 @@
                     `;
                     docContainer.appendChild(monthBar);
 
-                    Object.keys(mObj.weeks).sort().forEach(weekKey => {
+                    orderReportKeys(Object.keys(mObj.weeks)).forEach(weekKey => {
                         const wObj = mObj.weeks[weekKey];
                         let wCore = 0, wManualExtra = 0;
                         wObj.days.forEach(d => {
@@ -4765,7 +4789,7 @@
                         `;
                         docContainer.appendChild(weekBar);
 
-                        wObj.days.forEach(entry => {
+                        (reportSortOrder === 'desc' ? wObj.days.slice().sort((x, y) => y.dateStr.localeCompare(x.dateStr)) : wObj.days.slice().sort((x, y) => x.dateStr.localeCompare(y.dateStr))).forEach(entry => {
                             const dayTotalMins = entry.rawCoreMins + entry.rawExtraMins;
                             const dayBlock = document.createElement('div');
                             dayBlock.className = "border border-slate-200 rounded-xl p-3 ml-3 bg-white space-y-2.5 report-day-block";
@@ -5286,48 +5310,116 @@
 
             if (matches.length === 0) {
                 lastSearchPlainText = "";
+                searchCopyStore = { days: {}, weeks: {} };
                 resultsList.innerHTML = `<div class="p-8 text-center text-slate-400 text-xs">No matching logbook records found.</div>`;
                 return;
             }
 
-            const plainChunks = [];
+            const getDayName = (dateStr) => parseLocalDate(dateStr).toLocaleDateString('en-US', { weekday: 'long' });
 
+            // Group matches: Week -> Day -> Records (matches are already sorted newest first)
+            const weekGroups = [];
+            const weekIndex = {};
             matches.forEach(m => {
-                const plainRecord = [
-                    `Date: ${m.date} | ${m.periodLabel}${m.timeDisp ? ` (${m.timeDisp})` : ''}`,
-                    `Class: ${m.class || 'N/A'}${m.section ? ` ${m.section}` : ''} | Category: ${m.workType} | Status: ${m.status}`,
-                    m.subject ? `Subject: ${m.subject}` : '',
-                    m.topic ? `Topic / Details: ${m.topic}` : '',
-                    m.activity ? `Classwork / HW: ${m.activity}` : '',
-                    m.note ? `Note: ${m.note}` : ''
-                ].filter(Boolean).join('\n');
-                plainChunks.push(plainRecord);
-
-                const item = document.createElement('div');
-                item.className = "p-4 hover:bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3";
-                item.innerHTML = `
-                    <div class="space-y-1 flex-1" style="cursor: pointer;" onclick="jumpToDate('${m.date}')">
-                        <div class="flex items-center gap-2 flex-wrap">
-                            <span class="text-xs font-extrabold text-brand-700">${m.date}</span>
-                            <span class="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">${m.periodLabel}${m.timeDisp ? ` • ${m.timeDisp}` : ''}</span>
-                            ${m.class ? `<span class="text-[11px] font-bold bg-brand-50 text-brand-700 px-2 py-0.5 rounded">${m.class} ${m.section}</span>` : ''}
-                            <span class="text-[11px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded">${m.workType}</span>
-                            <span class="text-[11px] font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded">Status: ${m.status}</span>
-                        </div>
-                        ${m.subject ? `<p class="text-xs font-bold text-slate-800">Subject: ${m.subject}</p>` : ''}
-                        <p class="text-xs text-slate-700">${m.topic || ''}</p>
-                        ${m.activity ? `<p class="text-[11px] text-slate-500">CW/HW: ${m.activity}</p>` : ''}
-                        ${m.note ? `<p class="text-[11px] font-semibold text-slate-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 inline-block mt-0.5">Note: ${m.note}</p>` : ''}
-                    </div>
-                    <div class="flex items-center gap-2 shrink-0 no-print">
-                        <button type="button" onclick="copySingleSearchRecord('${encodeURIComponent(plainRecord)}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg transition" title="Copy this record">📋 Copy</button>
-                        <button type="button" onclick="jumpToDate('${m.date}')" class="text-xs font-bold text-brand-600 hover:underline">Open Log ›</button>
-                    </div>
-                `;
-                resultsList.appendChild(item);
+                const wb = getMondayToSundayBounds(m.date);
+                if (!weekIndex[wb.weekKey]) {
+                    weekIndex[wb.weekKey] = { key: wb.weekKey, monday: wb.mondayStr, sunday: wb.sundayStr, days: [], dayIndex: {}, count: 0 };
+                    weekGroups.push(weekIndex[wb.weekKey]);
+                }
+                const wg = weekIndex[wb.weekKey];
+                if (!wg.dayIndex[m.date]) {
+                    wg.dayIndex[m.date] = { date: m.date, dayName: getDayName(m.date), items: [] };
+                    wg.days.push(wg.dayIndex[m.date]);
+                }
+                wg.dayIndex[m.date].items.push(m);
+                wg.count++;
             });
 
-            lastSearchPlainText = plainChunks.join('\n\n------------------------------\n\n');
+            const buildPlainRecord = (m, dayName) => [
+                `Date: ${m.date} (${dayName}) | ${m.periodLabel}${m.timeDisp ? ` (${m.timeDisp})` : ''}`,
+                `Class: ${m.class || 'N/A'}${m.section ? ` ${m.section}` : ''} | Category: ${m.workType} | Status: ${m.status}`,
+                m.subject ? `Subject: ${m.subject}` : '',
+                m.topic ? `Topic / Details: ${m.topic}` : '',
+                m.activity ? `Classwork / HW: ${m.activity}` : '',
+                m.note ? `Note: ${m.note}` : ''
+            ].filter(Boolean).join('\n');
+
+            searchCopyStore = { days: {}, weeks: {} };
+            const weekTexts = [];
+
+            weekGroups.forEach(wg => {
+                const dayTexts = [];
+
+                // Week header
+                const weekHeader = document.createElement('div');
+                weekHeader.className = "bg-brand-800 text-white px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap report-day-header";
+                weekHeader.style.breakInside = 'avoid';
+                weekHeader.innerHTML = `
+                    <span class="text-xs font-black uppercase tracking-wide">📆 WEEK: ${wg.monday} to ${wg.sunday} <span class="font-semibold normal-case opacity-90">(${wg.count} record${wg.count === 1 ? '' : 's'})</span></span>
+                    <button type="button" onclick="copySearchWeek('${wg.key}')" class="no-print px-2.5 py-1 bg-white text-brand-800 hover:bg-brand-50 text-[11px] font-extrabold rounded-lg transition">📋 Copy Week</button>
+                `;
+                resultsList.appendChild(weekHeader);
+
+                wg.days.forEach(day => {
+                    const plainRecords = day.items.map(m => buildPlainRecord(m, day.dayName));
+                    const dayText = `DAY: ${day.dayName}, ${day.date} (${day.items.length} record${day.items.length === 1 ? '' : 's'})\n\n` +
+                        plainRecords.join('\n\n------------------------------\n\n');
+                    searchCopyStore.days[day.date] = dayText;
+                    dayTexts.push(dayText);
+
+                    // Day header
+                    const dayHeader = document.createElement('div');
+                    dayHeader.className = "bg-slate-100 border-b border-slate-200 px-4 py-2 flex items-center justify-between gap-3 flex-wrap";
+                    dayHeader.style.breakInside = 'avoid';
+                    dayHeader.innerHTML = `
+                        <span class="text-xs font-extrabold text-slate-900">📌 DAY: ${day.dayName}, ${day.date} <span class="font-semibold text-slate-600">(${day.items.length} record${day.items.length === 1 ? '' : 's'})</span></span>
+                        <button type="button" onclick="copySearchDay('${day.date}')" class="no-print px-2.5 py-1 bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold rounded-lg transition">📋 Copy Day</button>
+                    `;
+                    resultsList.appendChild(dayHeader);
+
+                    day.items.forEach((m, i) => {
+                        const plainRecord = plainRecords[i];
+                        const item = document.createElement('div');
+                        item.className = "p-4 hover:bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3";
+                        item.style.breakInside = 'avoid';
+                        item.innerHTML = `
+                            <div class="space-y-1 flex-1" style="cursor: pointer;" onclick="jumpToDate('${m.date}')">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-xs font-extrabold text-brand-700">${day.dayName.substring(0, 3)}, ${m.date}</span>
+                                    <span class="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">${m.periodLabel}${m.timeDisp ? ` • ${m.timeDisp}` : ''}</span>
+                                    ${m.class ? `<span class="text-[11px] font-bold bg-brand-50 text-brand-700 px-2 py-0.5 rounded">${m.class} ${m.section}</span>` : ''}
+                                    <span class="text-[11px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded">${m.workType}</span>
+                                    <span class="text-[11px] font-bold bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded">Status: ${m.status}</span>
+                                </div>
+                                ${m.subject ? `<p class="text-xs font-bold text-slate-800">Subject: ${m.subject}</p>` : ''}
+                                <p class="text-xs text-slate-700">${m.topic || ''}</p>
+                                ${m.activity ? `<p class="text-[11px] text-slate-500">CW/HW: ${m.activity}</p>` : ''}
+                                ${m.note ? `<p class="text-[11px] font-semibold text-slate-700 bg-amber-50 border border-amber-200 rounded px-2 py-1 inline-block mt-0.5">Note: ${m.note}</p>` : ''}
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0 no-print">
+                                <button type="button" onclick="copySingleSearchRecord('${encodeURIComponent(plainRecord)}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg transition" title="Copy this record">📋 Copy</button>
+                                <button type="button" onclick="jumpToDate('${m.date}')" class="text-xs font-bold text-brand-600 hover:underline">Open Log ›</button>
+                            </div>
+                        `;
+                        resultsList.appendChild(item);
+                    });
+                });
+
+                const weekText = `WEEK: ${wg.monday} to ${wg.sunday} (${wg.count} record${wg.count === 1 ? '' : 's'})\n==============================\n\n` +
+                    dayTexts.join('\n\n==============================\n\n');
+                searchCopyStore.weeks[wg.key] = weekText;
+                weekTexts.push(weekText);
+            });
+
+            lastSearchPlainText = weekTexts.join('\n\n\n');
+        }
+
+        function copySearchDay(dateStr) {
+            copyTextToClipboard(searchCopyStore.days[dateStr], "Day results copied to clipboard!");
+        }
+
+        function copySearchWeek(weekKey) {
+            copyTextToClipboard(searchCopyStore.weeks[weekKey], "Week results copied to clipboard!");
         }
 
         function jumpToDate(dateStr) {
