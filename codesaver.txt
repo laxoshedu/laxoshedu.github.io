@@ -585,9 +585,9 @@
             </div>
 
             <select id="stress-select" title="Word stress & articulation style">
-                <option value="natural">Stress: Natural</option>
-                <option value="emphasized">Stress: Strong</option>
-                <option value="clear">Stress: Clear</option>
+                <option value="natural">Stress: Natural Word stres</option>
+                <option value="emphasized">Stress: Strong Word stres</option>
+                <option value="clear">Stress: Clear articulation</option>
             </select>
 
             <select id="voice-select" title="Choose accent / pronunciation or voice">
