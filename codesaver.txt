@@ -763,6 +763,8 @@
     let boundaryWatchdogTimer = null;
     let singleClickTimer = null;
     let activeUtteranceId = 0;
+    let lastShownWordIndex = -1;   // Highest word already highlighted: highlight can only move forward
+    let lastBoundaryResyncAt = 0;
     let lastHighlightedWordEl = null;
     let lastHighlightedSentenceEl = null;
 
@@ -1478,6 +1480,8 @@
             return;
         }
 
+        lastShownWordIndex = startWordIdx - 1;
+
         const offsetInSentence = sentence.words.findIndex(w => w.index === startWordIdx);
         const remainingWords = sentence.words.slice(offsetInSentence);
         const phrases = splitIntoClausePhrases(remainingWords);
@@ -1554,14 +1558,23 @@
                 }
             }
 
+            // Forward-only highlighter: returns 'shown', 'same' or 'stale'.
+            // Late / duplicate / out-of-order boundary events (common on mobile engines)
+            // can never re-highlight a word that was already highlighted.
             function highlightExactWordAtLocal(idxToHighlight) {
-                if (!isReading || activeUtteranceId !== utteranceId) return;
-                if (idxToHighlight < 0 || idxToHighlight >= phraseWords.length) return;
+                if (!isReading || activeUtteranceId !== utteranceId) return 'stale';
+                if (idxToHighlight < 0 || idxToHighlight >= phraseWords.length) return 'stale';
 
+                const globalIdx = phraseWords[idxToHighlight].index;
+                if (globalIdx < lastShownWordIndex) return 'stale';
+                if (globalIdx === lastShownWordIndex) return 'same';
+
+                lastShownWordIndex = globalIdx;
                 localIdx = idxToHighlight;
-                currentWordIndex = phraseWords[localIdx].index;
+                currentWordIndex = globalIdx;
                 highlightAtPosition(currentWordIndex, 'active', true);
                 updateProgressStatus();
+                return 'shown';
             }
 
             function scheduleNextTimedWord() {
@@ -1629,8 +1642,20 @@
                                     basePrefixMs[foundLocalIdx]
                                 );
                             }
-                            highlightExactWordAtLocal(foundLocalIdx);
-                            scheduleNextTimedWord();
+                            const result = highlightExactWordAtLocal(foundLocalIdx);
+                            if (result === 'shown') {
+                                lastBoundaryResyncAt = performance.now();
+                                scheduleNextTimedWord();
+                            } else if (result === 'same' && foundLocalIdx === localIdx) {
+                                // Voice confirms the current word: re-sync timer, but throttled so
+                                // duplicate events cannot keep stretching the delay
+                                const now = performance.now();
+                                if (now - lastBoundaryResyncAt > 120) {
+                                    lastBoundaryResyncAt = now;
+                                    scheduleNextTimedWord();
+                                }
+                            }
+                            // 'stale' (older word) is ignored completely
                         }
                     }
                 }
@@ -1697,6 +1722,7 @@
     }
 
     function handleStopPause() {
+        lastShownWordIndex = -1;
         if (!isReading) return;
 
         isReading = false;
@@ -1715,6 +1741,7 @@
     }
 
     function jumpToWord(wordIdx) {
+        lastShownWordIndex = -1;
         if (!isPrepared) return;
 
         activeUtteranceId++;
@@ -1735,6 +1762,7 @@
     }
 
     function handleReset() {
+        lastShownWordIndex = -1;
         isReading = false;
         isPaused = false;
         activeUtteranceId++;
@@ -1751,6 +1779,7 @@
     }
 
     function finishReadingNaturally() {
+        lastShownWordIndex = -1;
         isReading = false;
         isPaused = false;
         activeUtteranceId++;
