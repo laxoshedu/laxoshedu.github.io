@@ -292,9 +292,53 @@
             line-height: 1.85;
             color: #334155;
             word-wrap: break-word;
-            text-align: left;
+            overflow-wrap: break-word;
+            text-align: justify;
+            text-justify: inter-word;
+            hyphens: none;
+            -webkit-hyphens: none;
             margin: 0;
             padding: 0;
+        }
+
+        /* Perfect, uniform alignment for every paragraph however the text was pasted */
+        .editor p,
+        .editor div,
+        .editor li,
+        .editor blockquote {
+            text-align: justify !important;
+            text-justify: inter-word;
+            text-indent: 0 !important;
+            hyphens: none;
+            -webkit-hyphens: none;
+        }
+
+        .editor p {
+            margin: 0 0 14px 0;
+            padding: 0;
+        }
+
+        .editor ul, .editor ol {
+            margin: 0 0 14px 0;
+            padding-left: 26px;
+        }
+
+        /* Headings keep clean left alignment (never stretched) */
+        .editor h1, .editor h2, .editor h3, .editor h4, .editor h5, .editor h6 {
+            text-align: left;
+            margin: 0 0 12px 0;
+        }
+
+        /* Highlighting must NEVER change text metrics, so words can never move */
+        .tts-word,
+        .tts-sentence {
+            font-weight: inherit !important;
+            font-style: inherit !important;
+            font-size: inherit !important;
+            letter-spacing: inherit !important;
+            word-spacing: inherit !important;
+            font-kerning: none;
+            display: inline;
         }
 
         .editor[contenteditable="true"]:empty::before {
@@ -305,6 +349,12 @@
         }
 
         /* Word-by-Word Highlighter Styles - Zero extra padding/margin so spacing never shifts */
+        .tts-word, .tts-sentence {
+            font-weight: inherit;
+            letter-spacing: inherit;
+            word-spacing: inherit;
+        }
+
         .tts-word {
             padding: 0;
             margin: 0;
@@ -321,13 +371,13 @@
         .editor:not(.sentence-mode-active) .tts-word.active-word {
             background-color: var(--highlight-bg);
             color: var(--highlight-text);
-            font-weight: 600;
+            font-weight: inherit; /* bold is wider and would shift words */
         }
 
         .editor:not(.sentence-mode-active) .tts-word.paused-word {
             background-color: var(--paused-bg);
             color: var(--highlight-text);
-            font-weight: 600;
+            font-weight: inherit; /* bold is wider and would shift words */
             text-decoration: underline;
             text-decoration-color: #ea580c;
             text-decoration-thickness: 2px;
@@ -664,6 +714,8 @@
     const btnRestart = document.getElementById('btn-restart');
     const sentenceModeToggle = document.getElementById('sentence-mode-toggle');
     const muteVoiceToggle = document.getElementById('mute-voice-toggle');
+    // Adaptive sentence-length pacing is always on (no UI toggle)
+    const autoPaceToggle = { checked: true };
     const stressSelect = document.getElementById('stress-select');
     const voiceSelect = document.getElementById('voice-select');
     const speedSlider = document.getElementById('speed-slider');
@@ -763,7 +815,56 @@
         synth.speak(singleUtterance);
     }
 
-    // Preserve exact rich text and lock vertical scroll position on paste
+    // ---------------- PASTE CLEANER (perfect alignment however text is pasted) ----------------
+    function sanitizePastedHtml(html) {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const body = doc.body;
+        body.querySelectorAll('script,style,meta,link,iframe,object,embed,title,head').forEach(el => el.remove());
+
+        body.querySelectorAll('*').forEach((el) => {
+            ['align', 'class', 'id', 'width', 'height', 'dir', 'lang', 'bgcolor', 'valign'].forEach(a => el.removeAttribute(a));
+            if (el.style && el.getAttribute('style')) {
+                const fw = el.style.fontWeight;
+                const fs = el.style.fontStyle;
+                const td = el.style.textDecorationLine || el.style.textDecoration;
+                el.removeAttribute('style');
+                if (fw && (fw === 'bold' || parseInt(fw, 10) >= 600)) el.style.fontWeight = '700';
+                if (fs === 'italic') el.style.fontStyle = 'italic';
+                if (td && /underline/.test(td)) el.style.textDecoration = 'underline';
+            }
+            if (el.getAttribute('style') === '') el.removeAttribute('style');
+        });
+
+        const tw = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, null, false);
+        let n;
+        while ((n = tw.nextNode())) {
+            n.nodeValue = n.nodeValue.replace(/[\u00A0\u202F\u2007\u2009\u200A]/g, ' ').replace(/[ \t]{2,}/g, ' ');
+        }
+        return body.innerHTML;
+    }
+
+    function plainTextToParagraphHtml(text) {
+        const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const normalized = text.replace(/\r\n?/g, '\n').replace(/[\u00A0\u202F\u2007]/g, ' ');
+        const blocks = normalized.split(/\n{2,}/);
+        const out = [];
+        blocks.forEach((block) => {
+            const lines = block.split('\n').map(l => l.replace(/[ \t]+/g, ' ').trim()).filter(l => l.length > 0);
+            if (!lines.length) return;
+            let html = '';
+            lines.forEach((line, i) => {
+                if (i === 0) { html = esc(line); return; }
+                const prev = lines[i - 1];
+                // Join hard-wrapped lines (no sentence end) so justification flows naturally
+                if (/[.!?:;"”’)\]]$/.test(prev)) html += '<br>' + esc(line);
+                else html += ' ' + esc(line);
+            });
+            out.push('<p>' + html + '</p>');
+        });
+        return out.join('');
+    }
+
+    // Preserve rich text (cleaned) and lock vertical scroll position on paste
     editor.addEventListener('paste', (e) => {
         if (isPrepared) unwrapWordsForEditing();
         const prevScrollTop = editorContainer.scrollTop;
@@ -777,15 +878,10 @@
                 e.preventDefault();
                 const bodyMatch = htmlData.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
                 const cleanHtml = bodyMatch ? bodyMatch[1] : htmlData;
-                document.execCommand('insertHTML', false, cleanHtml);
+                document.execCommand('insertHTML', false, sanitizePastedHtml(cleanHtml));
             } else if (plainData) {
                 e.preventDefault();
-                const escaped = plainData
-                    .replace(/&/g, '&amp;')
-                    .replace(/</g, '&lt;')
-                    .replace(/>/g, '&gt;')
-                    .replace(/\n/g, '<br>');
-                document.execCommand('insertHTML', false, escaped);
+                document.execCommand('insertHTML', false, plainTextToParagraphHtml(plainData));
             }
         }
 
@@ -883,6 +979,9 @@
 
         utterance.volume = muteVoiceToggle.checked ? 0 : 1;
     }
+
+    [speedSlider, stressSelect].forEach(el => el.addEventListener('change', resetPaceCalibration));
+    voiceSelect.addEventListener('change', resetPaceCalibration);
 
     voiceSelect.addEventListener('change', () => {
         if (isReading && !muteVoiceToggle.checked) {
@@ -1185,6 +1284,9 @@
             closeCurrentSentenceSpan();
         });
 
+        analyzeSentences();
+        resetPaceCalibration();
+
         isPrepared = true;
         editor.setAttribute('contenteditable', 'false');
         fmtButtons.forEach(btn => {
@@ -1273,15 +1375,61 @@
         }
     }
 
-    function getWordDurationMs(wordText, rate) {
+    // ---------------- ADAPTIVE SENTENCE-LENGTH PACING ----------------
+    // Each sentence is measured (words + characters). The highlighter speed is then
+    // scaled by that length: short sentences are paced slower, long sentences faster.
+    // While the real voice speaks, boundary events are used to learn the true speed
+    // per length-bucket, so the highlighter keeps matching the voice automatically.
+    let paceCalibration = { short: null, medium: null, long: null };
+
+    function resetPaceCalibration() {
+        paceCalibration = { short: null, medium: null, long: null };
+    }
+
+    function analyzeSentences() {
+        sentenceGroups.forEach((sg) => {
+            const wordCount = sg.words.length;
+            let charCount = 0;
+            sg.words.forEach(w => { charCount += w.text.replace(/[^a-zA-Z0-9]/g, '').length; });
+            sg.wordCount = wordCount;
+            sg.charCount = charCount;
+            sg.bucket = wordCount <= 6 ? 'short' : (wordCount <= 16 ? 'medium' : 'long');
+            // Smooth log curve: ~1.18 for 1-word sentences, ~1.0 around 10 words, ~0.86 for 30+ words
+            const ratio = Math.log(Math.max(1, wordCount)) / Math.log(30);
+            sg.lengthFactor = Math.min(1.18, Math.max(0.86, 1.18 - 0.32 * Math.min(1, ratio)));
+        });
+    }
+
+    function getSentencePaceFactor(sentenceIdx) {
+        if (!autoPaceToggle.checked) return 1;
+        const sg = sentenceGroups[sentenceIdx];
+        if (!sg) return 1;
+        const learned = paceCalibration[sg.bucket];
+        return learned !== null ? learned : sg.lengthFactor;
+    }
+
+    // Base (uncalibrated) duration of a word's spoken part, without punctuation pauses
+    function getBaseSpeakMs(wordText, rate) {
         const cleanLen = wordText.replace(/[^a-zA-Z0-9]/g, '').length || 1;
         const baseFactor = isMobileOrWebView ? 195 : 170;
         const charFactor = isMobileOrWebView ? 44 : 38;
         const stressWeight = getWordStressWeight(wordText);
-        const wordSpeakMs = ((baseFactor + cleanLen * charFactor) * stressWeight) / rate;
-        const pauseMs = getPunctuationPauseMs(wordText, rate);
+        return ((baseFactor + cleanLen * charFactor) * stressWeight) / rate;
+    }
 
-        return Math.max(85, wordSpeakMs + pauseMs);
+    function getWordDurationMs(wordText, rate, sentenceIdx) {
+        const speakMs = getBaseSpeakMs(wordText, rate) * getSentencePaceFactor(sentenceIdx);
+        const pauseMs = getPunctuationPauseMs(wordText, rate);
+        return Math.max(85, speakMs + pauseMs);
+    }
+
+    // Learn real voice speed from native boundary events
+    function learnPaceFromBoundary(sentenceIdx, actualMs, predictedBaseMs) {
+        const sg = sentenceGroups[sentenceIdx];
+        if (!sg || predictedBaseMs < 150 || actualMs < 100) return;
+        const measured = Math.min(2.0, Math.max(0.5, actualMs / predictedBaseMs));
+        const prev = paceCalibration[sg.bucket];
+        paceCalibration[sg.bucket] = prev === null ? (0.5 * sg.lengthFactor + 0.5 * measured) : (0.7 * prev + 0.3 * measured);
     }
 
     function updateProgressStatus() {
@@ -1290,7 +1438,9 @@
             const sIdx = wordToSentenceIdx[currentWordIndex] ?? 0;
             statusText.textContent = `Sentence ${sIdx + 1} of ${sentenceGroups.length}${muteSuffix}`;
         } else {
-            statusText.textContent = `Word ${currentWordIndex + 1} of ${allWordElements.length}${muteSuffix}`;
+            const sgInfo = sentenceGroups[wordToSentenceIdx[currentWordIndex]];
+            const lenSuffix = (autoPaceToggle.checked && sgInfo) ? ` · ${sgInfo.wordCount}-word sentence` : '';
+            statusText.textContent = `Word ${currentWordIndex + 1} of ${allWordElements.length}${lenSuffix}${muteSuffix}`;
         }
     }
 
@@ -1377,6 +1527,11 @@
 
             let localIdx = 0;
             let nativeBoundaryWorking = false;
+            let phraseStartTime = performance.now();
+            const basePrefixMs = [0];
+            phraseWords.forEach((w, i) => {
+                basePrefixMs[i + 1] = basePrefixMs[i] + getBaseSpeakMs(w.text, rate);
+            });
 
             function finishPhraseAndPause() {
                 if (!isReading || activeUtteranceId !== utteranceId) return;
@@ -1414,7 +1569,7 @@
                 if (!isReading || activeUtteranceId !== utteranceId) return;
 
                 const wObj = phraseWords[localIdx];
-                const delay = getWordDurationMs(wObj.text, rate);
+                const delay = getWordDurationMs(wObj.text, rate, wordToSentenceIdx[wObj.index]);
 
                 if (localIdx < phraseWords.length - 1) {
                     wordStepTimer = setTimeout(() => {
@@ -1445,6 +1600,10 @@
 
             scheduleNextTimedWord();
 
+            utterance.onstart = () => {
+                phraseStartTime = performance.now();
+            };
+
             utterance.onboundary = (event) => {
                 if (!isReading || activeUtteranceId !== utteranceId) return;
                 if (event.name === 'word' || typeof event.charIndex === 'number') {
@@ -1463,6 +1622,13 @@
                     if (matchedWordIndex !== -1) {
                         const foundLocalIdx = phraseWords.findIndex(w => w.index === matchedWordIndex);
                         if (foundLocalIdx !== -1) {
+                            if (foundLocalIdx >= 2) {
+                                learnPaceFromBoundary(
+                                    wordToSentenceIdx[matchedWordIndex],
+                                    performance.now() - phraseStartTime,
+                                    basePrefixMs[foundLocalIdx]
+                                );
+                            }
                             highlightExactWordAtLocal(foundLocalIdx);
                             scheduleNextTimedWord();
                         }
